@@ -1,12 +1,25 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
 
+import hashlib
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from genlayer import *
 
 ERROR_EXPECTED = "[EXPECTED]"
 ERROR_LLM = "[LLM_ERROR]"
+MAX_SOURCE_EXCERPT_LENGTH = 2000
+MAX_AGREEMENT_ID_LENGTH = 128
+MAX_EVIDENCE_ID_LENGTH = 128
+MAX_DESCRIPTION_LENGTH = 2000
+MAX_SOURCE_REFERENCE_LENGTH = 2048
+MAX_PARTY_CONTENT_LENGTH = 4000
+MAX_SOURCE_CONTENT_LENGTH = 16000
+MAX_PARTIES = 32
+MAX_OBLIGATIONS = 64
+MAX_EVIDENCE_ITEMS = 64
+APPEAL_WINDOW_SECONDS = 24 * 60 * 60
 
 
 @allow_storage
@@ -30,6 +43,12 @@ class Evidence:
     description: str
     source_reference: str
     content: str
+    source_acquisition_status: str  # "FETCHED", "UNAVAILABLE", "INVALID", "NOT_PROVIDED"
+    source_verification_status: str  # "VERIFIED" or "UNVERIFIED"
+    source_hash: str
+    evidence_commitment: str
+    source_excerpt: str
+    canonical_source_content: str
 
 
 @allow_storage
@@ -55,6 +74,7 @@ class Agreement:
     escrow_amount: u256
     escrow_status: str  # "NONE", "UNFUNDED", "FUNDED", "LOCKED", "RELEASED", "REFUNDED"
     appeal_count: u256
+    appeal_deadline: str
     deadline: str
     status: str  # "ACTIVE", "VERIFIED", "REVERIFIED", "FINALIZED"
     verification_status: str  # "NONE", "FULFILLED", "NOT_FULFILLED", "INSUFFICIENT_EVIDENCE"
@@ -125,7 +145,11 @@ def _is_valid_iso_date(val: str) -> bool:
         year = int(parts[0])
         month = int(parts[1])
         day = int(parts[2])
-        return 1900 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31
+        if not (1900 <= year <= 2100 and 1 <= month <= 12):
+            return False
+        leap_year = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        days_by_month = [31, 29 if leap_year else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return 1 <= day <= days_by_month[month - 1]
     except (ValueError, TypeError):
         return False
 
@@ -316,6 +340,199 @@ def _derive_agreement_status(obligation_results: list[dict], obs_defs: list[dict
     return "INSUFFICIENT_EVIDENCE"
 
 
+def _normalize_source_content(content: str) -> str:
+    if not isinstance(content, str):
+        return ""
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    return content.strip()
+
+
+def _compute_sha256_hash(text: str) -> str:
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _current_time() -> datetime:
+    # GenVM exposes the transaction clock through its deterministic datetime
+    # implementation; direct mode's warp() patches this same clock.
+    return datetime.now(timezone.utc)
+
+
+def _appeal_deadline() -> str:
+    return (_current_time() + timedelta(seconds=APPEAL_WINDOW_SECONDS)).isoformat().replace("+00:00", "Z")
+
+
+def _appeal_window_active(deadline: str) -> bool:
+    if not deadline:
+        return True
+    return _current_time() < datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+
+
+def _unverified_evidence_result(obs_data: list[dict], evidence_sources: list[dict]) -> dict:
+    results = []
+    for ob in obs_data:
+        results.append({
+            "id": ob["obligation_id"],
+            "status": "INSUFFICIENT_EVIDENCE",
+            "evidence_sufficient": False,
+            "rule_type": ob.get("rule_type", "SEMANTIC"),
+            "observed_fact": "",
+            "target_value": ob.get("target_value", ""),
+            "comparison_op": ob.get("comparison_op", ">="),
+            "explanation": "Referenced evidence was not acquired and verified by the contract.",
+        })
+    return {
+        "agreement_status": "INSUFFICIENT_EVIDENCE",
+        "obligations": results,
+        "evidence_sources": evidence_sources,
+        "explanation": "Settlement is locked because every submitted evidence source must be acquired and verified.",
+    }
+
+
+def _acquire_evidence_source(ev: dict) -> dict:
+    ev_id = str(ev.get("evidence_id", ""))
+    submitted_by = str(ev.get("submitted_by", ""))
+    desc = str(ev.get("description", ""))
+    source_ref = str(ev.get("source_reference", "")).strip()
+
+    if not source_ref:
+        return {
+            "evidence_id": ev_id,
+            "submitted_by": submitted_by,
+            "description": desc,
+            "source_reference": "",
+            "content": "",
+            "source_acquisition_status": "NOT_PROVIDED",
+            "source_verification_status": "UNVERIFIED",
+            "source_hash": "",
+            "evidence_commitment": "",
+            "source_excerpt": "",
+            "canonical_source_content": "",
+        }
+
+    is_http_url = source_ref.startswith("http://") or source_ref.startswith("https://")
+    if not is_http_url:
+        return {
+            "evidence_id": ev_id,
+            "submitted_by": submitted_by,
+            "description": desc,
+            "source_reference": source_ref,
+            "content": "",
+            "source_acquisition_status": "INVALID",
+            "source_verification_status": "UNVERIFIED",
+            "source_hash": "",
+            "evidence_commitment": "",
+            "source_excerpt": "",
+            "canonical_source_content": "",
+        }
+
+    try:
+        resp = gl.nondet.web.get(source_ref)
+        if resp is None:
+            return {
+                "evidence_id": ev_id,
+                "submitted_by": submitted_by,
+                "description": desc,
+                "source_reference": source_ref,
+                "content": "",
+                "source_acquisition_status": "UNAVAILABLE",
+                "source_verification_status": "UNVERIFIED",
+                "source_hash": "",
+                "evidence_commitment": "",
+                "source_excerpt": "",
+                "canonical_source_content": "",
+            }
+
+        status_code = getattr(resp, "status", None)
+        body = getattr(resp, "body", None)
+
+        if status_code != 200 or body is None:
+            return {
+                "evidence_id": ev_id,
+                "submitted_by": submitted_by,
+                "description": desc,
+                "source_reference": source_ref,
+                "content": "",
+                "source_acquisition_status": "UNAVAILABLE",
+                "source_verification_status": "UNVERIFIED",
+                "source_hash": "",
+                "evidence_commitment": "",
+                "source_excerpt": "",
+                "canonical_source_content": "",
+            }
+
+        if isinstance(body, bytes):
+            raw_text = body.decode("utf-8", errors="replace")
+        else:
+            raw_text = str(body)
+
+        normalized_text = _normalize_source_content(raw_text)
+        if not normalized_text:
+            return {
+                "evidence_id": ev_id,
+                "submitted_by": submitted_by,
+                "description": desc,
+                "source_reference": source_ref,
+                "content": "",
+                "source_acquisition_status": "UNAVAILABLE",
+                "source_verification_status": "UNVERIFIED",
+                "source_hash": "",
+                "evidence_commitment": "",
+                "source_excerpt": "",
+                "canonical_source_content": "",
+            }
+
+        if len(normalized_text) > MAX_SOURCE_CONTENT_LENGTH:
+            return {
+                "evidence_id": ev_id,
+                "submitted_by": submitted_by,
+                "description": desc,
+                "source_reference": source_ref,
+                "content": "",
+                "source_acquisition_status": "INVALID",
+                "source_verification_status": "UNVERIFIED",
+                "source_hash": "",
+                "evidence_commitment": "",
+                "source_excerpt": "",
+                "canonical_source_content": "",
+            }
+
+        source_hash = _compute_sha256_hash(normalized_text)
+        evidence_commitment = _compute_sha256_hash(source_ref + "\n" + source_hash)
+        bounded_excerpt = normalized_text[:MAX_SOURCE_EXCERPT_LENGTH]
+
+        return {
+            "evidence_id": ev_id,
+            "submitted_by": submitted_by,
+            "description": desc,
+            "source_reference": source_ref,
+            # Party content is retained only in the local call frame. It is
+            # deliberately not persisted as the evaluated evidence.
+            "content": "",
+            "source_acquisition_status": "FETCHED",
+            "source_verification_status": "VERIFIED",
+            "source_hash": source_hash,
+            "evidence_commitment": evidence_commitment,
+            "source_excerpt": bounded_excerpt,
+            "canonical_source_content": normalized_text,
+        }
+    except Exception:
+        return {
+            "evidence_id": ev_id,
+            "submitted_by": submitted_by,
+            "description": desc,
+            "source_reference": source_ref,
+            "content": "",
+            "source_acquisition_status": "UNAVAILABLE",
+            "source_verification_status": "UNVERIFIED",
+            "source_hash": "",
+            "evidence_commitment": "",
+            "source_excerpt": "",
+            "canonical_source_content": "",
+        }
+
+
 def _run_hybrid_consensus(obs_data: list[dict], ev_data: list[dict]) -> dict:
     def leader_fn() -> dict:
         if len(ev_data) == 0:
@@ -336,26 +553,42 @@ def _run_hybrid_consensus(obs_data: list[dict], ev_data: list[dict]) -> dict:
             return {
                 "agreement_status": "INSUFFICIENT_EVIDENCE",
                 "obligations": empty_results,
+                "evidence_sources": [],
                 "explanation": "No evidence submitted to evaluate obligations.",
             }
 
+        acquired_evidence = [_acquire_evidence_source(ev) for ev in ev_data]
+
+        if any(
+            ev.get("source_acquisition_status") != "FETCHED"
+            or ev.get("source_verification_status") != "VERIFIED"
+            or not ev.get("source_hash")
+            or not ev.get("evidence_commitment")
+            for ev in acquired_evidence
+        ):
+            return _unverified_evidence_result(obs_data, acquired_evidence)
+
         prompt = f"""You are the ObliGen Intelligent Contract fact extraction engine.
-Carefully examine the submitted evidence and extract the observed facts for each obligation.
+Carefully examine the acquired evidence sources and submitted data to extract observed facts for each obligation.
 
 AGREEMENT OBLIGATIONS:
 {json.dumps(obs_data, indent=2)}
 
-SUBMITTED EVIDENCE:
-{json.dumps(ev_data, indent=2)}
+CONTRACT-ACQUIRED AND VERIFIED EVIDENCE:
+{json.dumps(acquired_evidence, indent=2)}
 
-EXTRACTION INSTRUCTIONS:
-For each obligation in the agreement, output an object in the "extractions" list:
-1. "id": The obligation ID.
-2. "evidence_sufficient": true if clear, authentic, unambiguous evidence exists for this obligation. If evidence is missing, unreadable, or contradictory, set false.
-3. "observed_numeric": If rule_type is "NUMERIC", extract the exact integer quantity delivered/completed (e.g. 1200). If not mentioned or insufficient, return null.
-4. "observed_date": If rule_type is "DEADLINE", extract the exact date of delivery/fulfillment formatted strictly as YYYY-MM-DD (e.g. "2026-08-28"). If not mentioned or insufficient, return null.
-5. "semantic_status": If rule_type is "SEMANTIC", evaluate whether the evidence proves fulfillment ("FULFILLED"), non-fulfillment ("NOT_FULFILLED"), or is inconclusive ("INSUFFICIENT_EVIDENCE").
-6. "explanation": Concise summary of the extracted facts and evidence references.
+CRITICAL EVALUATION AND EVIDENCE AUTHENTICATION RULES:
+1. PRIMARY SOURCE OF TRUTH: For any evidence item with source_acquisition_status == "FETCHED", the fetched "source_excerpt" and authenticated source is the primary authoritative source of truth.
+2. EVALUATION INPUT: Evaluate only canonical_source_content returned by the contract-side acquisition. The party-submitted content is never an evaluation input and cannot override the acquired source.
+3. SOURCE COMMITMENT: source_hash commits to the normalized acquired representation; evidence_commitment binds that hash to source_reference. These commitments establish representation integrity, not truth of the external source.
+4. UNAVAILABLE / INVALID SOURCES: These are rejected before this prompt is reached and cannot produce a consequential status.
+5. EXTRACTION REQUIREMENTS:
+   - "id": The obligation ID.
+   - "evidence_sufficient": true ONLY if authentic, verified evidence conclusively establishes the required fact. If evidence is missing, unverified, contradictory, or insufficient, set false.
+   - "observed_numeric": If rule_type is "NUMERIC", extract the exact integer quantity delivered/completed (e.g. 1000). If not mentioned or insufficient, return null. Do NOT perform arithmetic or inequality comparison.
+   - "observed_date": If rule_type is "DEADLINE", extract the exact fulfillment date formatted strictly as YYYY-MM-DD (e.g. "2026-08-28"). If not mentioned or insufficient, return null. Do NOT perform date ordering comparison.
+   - "semantic_status": If rule_type is "SEMANTIC", evaluate whether authenticated evidence proves fulfillment ("FULFILLED"), non-fulfillment ("NOT_FULFILLED"), or is inconclusive ("INSUFFICIENT_EVIDENCE").
+   - "explanation": Concise explanation citing the verified source and observed facts.
 
 Return JSON ONLY in this exact structure:
 {{
@@ -366,7 +599,7 @@ Return JSON ONLY in this exact structure:
       "observed_numeric": 1000 | null,
       "observed_date": "YYYY-MM-DD" | null,
       "semantic_status": "FULFILLED" | "NOT_FULFILLED" | "INSUFFICIENT_EVIDENCE" | null,
-      "explanation": "extracted fact rationale"
+      "explanation": "rationale citing verified source"
     }}
   ],
   "explanation": "overall extraction summary"
@@ -410,6 +643,7 @@ Return JSON ONLY in this exact structure:
         return {
             "agreement_status": overall_status,
             "obligations": evaluated_obligations,
+            "evidence_sources": acquired_evidence,
             "explanation": overall_explanation,
         }
 
@@ -449,6 +683,33 @@ Return JSON ONLY in this exact structure:
             if lo.get("observed_fact") != vo.get("observed_fact"):
                 return False
 
+        leader_evs = leader_data.get("evidence_sources", [])
+        validator_evs = validator_data.get("evidence_sources", [])
+
+        if len(leader_evs) != len(validator_evs):
+            return False
+
+        v_ev_map = {ve["evidence_id"]: ve for ve in validator_evs if isinstance(ve, dict) and "evidence_id" in ve}
+
+        for le in leader_evs:
+            if not isinstance(le, dict) or "evidence_id" not in le:
+                return False
+            leid = le["evidence_id"]
+            if leid not in v_ev_map:
+                return False
+            ve = v_ev_map[leid]
+
+            if le.get("source_reference") != ve.get("source_reference"):
+                return False
+            if le.get("source_acquisition_status") != ve.get("source_acquisition_status"):
+                return False
+            if le.get("source_hash") != ve.get("source_hash"):
+                return False
+            if le.get("evidence_commitment") != ve.get("evidence_commitment"):
+                return False
+            if le.get("canonical_source_content") != ve.get("canonical_source_content"):
+                return False
+
         return True
 
     return gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
@@ -475,12 +736,18 @@ class ObliGen(gl.Contract):
     ) -> None:
         if not agreement_id or agreement_id.strip() == "":
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement ID cannot be empty")
+        if len(agreement_id) > MAX_AGREEMENT_ID_LENGTH:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement ID exceeds {MAX_AGREEMENT_ID_LENGTH} characters")
         if agreement_id in self.agreements:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement '{agreement_id}' already exists")
         if not parties or len(parties) == 0:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement must have at least one party")
+        if len(parties) > MAX_PARTIES:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement cannot have more than {MAX_PARTIES} parties")
         if not obligations or len(obligations) == 0:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement must have at least one obligation")
+        if len(obligations) > MAX_OBLIGATIONS:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement cannot have more than {MAX_OBLIGATIONS} obligations")
 
         debtor_addr = _normalize_address(debtor)
         creditor_addr = _normalize_address(creditor)
@@ -505,6 +772,8 @@ class ObliGen(gl.Contract):
                 raise gl.vm.UserError(
                     f"{ERROR_EXPECTED} Invalid or duplicate obligation ID: '{ob_id}'"
                 )
+            if len(str(ob_id)) > MAX_EVIDENCE_ID_LENGTH:
+                raise gl.vm.UserError(f"{ERROR_EXPECTED} Obligation ID exceeds {MAX_EVIDENCE_ID_LENGTH} characters")
             seen_obs.add(ob_id)
 
             rule_type = str(ob_dict.get("rule_type", "SEMANTIC")).upper()
@@ -519,9 +788,15 @@ class ObliGen(gl.Contract):
             else:
                 resp_party = str(gl.message.sender_address)
 
+            obligation_description = str(ob_dict.get("description", ""))
+            if len(obligation_description) > MAX_DESCRIPTION_LENGTH:
+                raise gl.vm.UserError(
+                    f"{ERROR_EXPECTED} Obligation description exceeds {MAX_DESCRIPTION_LENGTH} characters"
+                )
+
             ob_entry = {
                 "obligation_id": ob_id,
-                "description": str(ob_dict.get("description", "")),
+                "description": obligation_description,
                 "responsible_party": resp_party,
                 "deadline": str(ob_dict.get("deadline", "")),
                 "rule_type": rule_type,
@@ -542,6 +817,7 @@ class ObliGen(gl.Contract):
             escrow_amount=escrow_amt,
             escrow_status=escrow_st,
             appeal_count=u256(0),
+            appeal_deadline="",
             deadline=deadline,
             status="ACTIVE",
             verification_status="NONE",
@@ -618,13 +894,26 @@ class ObliGen(gl.Contract):
 
         if not evidence_id or evidence_id.strip() == "":
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Evidence ID cannot be empty")
+        if len(evidence_id) > MAX_EVIDENCE_ID_LENGTH:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Evidence ID exceeds {MAX_EVIDENCE_ID_LENGTH} characters")
+        if len(description) > MAX_DESCRIPTION_LENGTH:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Evidence description exceeds {MAX_DESCRIPTION_LENGTH} characters")
+        if len(source_reference) > MAX_SOURCE_REFERENCE_LENGTH:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Source reference exceeds {MAX_SOURCE_REFERENCE_LENGTH} characters")
+        if len(content) > MAX_PARTY_CONTENT_LENGTH:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Party-supplied content exceeds {MAX_PARTY_CONTENT_LENGTH} characters")
 
         evidence_list = json.loads(agreement.evidence_json)
+        if len(evidence_list) >= MAX_EVIDENCE_ITEMS:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement cannot contain more than {MAX_EVIDENCE_ITEMS} evidence items")
         for ev in evidence_list:
             if ev.get("evidence_id") == evidence_id:
                 raise gl.vm.UserError(
                     f"{ERROR_EXPECTED} Duplicate evidence ID '{evidence_id}' in agreement '{agreement_id}'"
                 )
+
+        source_ref_clean = (source_reference or "").strip()
+        status = "NOT_PROVIDED" if not source_ref_clean else "PENDING"
 
         new_ev = {
             "evidence_id": evidence_id,
@@ -632,6 +921,12 @@ class ObliGen(gl.Contract):
             "description": description,
             "source_reference": source_reference,
             "content": content,
+            "source_acquisition_status": status,
+            "source_verification_status": "UNVERIFIED",
+            "source_hash": "",
+            "evidence_commitment": "",
+            "source_excerpt": "",
+            "canonical_source_content": "",
         }
         evidence_list.append(new_ev)
         agreement.evidence_json = json.dumps(evidence_list)
@@ -662,7 +957,9 @@ class ObliGen(gl.Contract):
         if agreement.escrow_amount > 0:
             agreement.escrow_status = "LOCKED"
         agreement.verification_status = consensus_result["agreement_status"]
+        agreement.appeal_deadline = _appeal_deadline()
         agreement.verification_explanation = consensus_result["explanation"]
+        agreement.evidence_json = json.dumps(consensus_result.get("evidence_sources", ev_data))
         agreement.results_json = json.dumps(consensus_result["obligations"])
 
         self.agreements[agreement_id] = agreement
@@ -691,17 +988,42 @@ class ObliGen(gl.Contract):
             raise gl.vm.UserError(
                 f"{ERROR_EXPECTED} Agreement '{agreement_id}' has already been appealed (limit: 1)"
             )
+        if not _appeal_window_active(agreement.appeal_deadline):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal window has expired")
 
         obs_data = json.loads(agreement.obligations_json)
         ev_data = json.loads(agreement.evidence_json)
 
-        # Fresh execution of hybrid consensus
+        # Fresh execution of hybrid consensus with fresh source acquisition
         fresh_result = _run_hybrid_consensus(obs_data, ev_data)
+
+        previous_evidence = json.loads(agreement.evidence_json)
+        fresh_evidence = fresh_result.get("evidence_sources", [])
+        if len(previous_evidence) != len(fresh_evidence):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal source set changed during re-verification")
+        fresh_by_id = {
+            ev.get("evidence_id"): ev
+            for ev in fresh_evidence
+            if isinstance(ev, dict) and ev.get("evidence_id")
+        }
+        for previous in previous_evidence:
+            current = fresh_by_id.get(previous.get("evidence_id"))
+            if current is None:
+                raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal source set changed during re-verification")
+            if (
+                current.get("source_reference") != previous.get("source_reference")
+                or current.get("source_hash") != previous.get("source_hash")
+                or current.get("evidence_commitment") != previous.get("evidence_commitment")
+                or current.get("canonical_source_content") != previous.get("canonical_source_content")
+            ):
+                raise gl.vm.UserError(f"{ERROR_EXPECTED} Appeal source commitment changed during re-verification")
 
         agreement.appeal_count = u256(1)
         agreement.status = "REVERIFIED"
         agreement.verification_status = fresh_result["agreement_status"]
+        agreement.appeal_deadline = _appeal_deadline()
         agreement.verification_explanation = fresh_result["explanation"]
+        agreement.evidence_json = json.dumps(fresh_result.get("evidence_sources", ev_data))
         agreement.results_json = json.dumps(fresh_result["obligations"])
 
         self.agreements[agreement_id] = agreement
@@ -718,6 +1040,19 @@ class ObliGen(gl.Contract):
             raise gl.vm.UserError(
                 f"{ERROR_EXPECTED} Can only finalize agreements in VERIFIED or REVERIFIED status (current: {agreement.status})"
             )
+        if _appeal_window_active(agreement.appeal_deadline):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Cannot finalize while appeal window is active")
+        if agreement.verification_status not in ("FULFILLED", "NOT_FULFILLED"):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Cannot finalize without a consequential validator consensus")
+        persisted_evidence = json.loads(agreement.evidence_json)
+        if not persisted_evidence or any(
+            ev.get("source_acquisition_status") != "FETCHED"
+            or ev.get("source_verification_status") != "VERIFIED"
+            or not ev.get("source_hash")
+            or not ev.get("evidence_commitment")
+            for ev in persisted_evidence
+        ):
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Cannot finalize without acquired and verified evidence")
 
         agreement.status = "FINALIZED"
         self.agreements[agreement_id] = agreement
@@ -781,6 +1116,7 @@ class ObliGen(gl.Contract):
             "escrow_amount": int(agreement.escrow_amount),
             "escrow_status": agreement.escrow_status,
             "appeal_count": agreement.appeal_count,
+            "appeal_deadline": agreement.appeal_deadline,
             "deadline": agreement.deadline,
             "status": agreement.status,
             "verification_status": agreement.verification_status,
@@ -804,6 +1140,7 @@ class ObliGen(gl.Contract):
             "verification_status": agreement.verification_status,
             "verification_explanation": agreement.verification_explanation,
             "appeal_count": agreement.appeal_count,
+            "appeal_deadline": agreement.appeal_deadline,
             "escrow_status": agreement.escrow_status,
             "obligations": json.loads(agreement.results_json),
         }

@@ -18,7 +18,7 @@ def test_appeal_lifecycle_and_decision_change(direct_vm, direct_deploy, direct_a
         contract.appeal("ag_appeal_flow")
 
     # Initial verification yields NOT_FULFILLED due to ambiguous receipt
-    contract.submit_evidence("ag_appeal_flow", "ev1", "Initial receipt", "ref1", "Partial shipment 600 units.")
+    contract.submit_evidence("ag_appeal_flow", "ev1", "Initial receipt", "https://evidence.example/ref1", "Partial shipment 600 units.")
     initial_llm = {
         "extractions": [
             {"id": "delivery_001", "evidence_sufficient": True, "observed_numeric": 600, "explanation": "600 delivered."}
@@ -42,6 +42,10 @@ def test_appeal_lifecycle_and_decision_change(direct_vm, direct_deploy, direct_a
 
     # Bob appeals the verification
     direct_vm.clear_mocks()
+    direct_vm.mock_web(
+        r"https://evidence\.example/.*",
+        {"status": 200, "body": "Canonical acquired evidence source."},
+    )
     appeal_llm = {
         "extractions": [
             {"id": "delivery_001", "evidence_sufficient": True, "observed_numeric": 1000, "explanation": "Full 1000 confirmed upon reverification."}
@@ -69,7 +73,7 @@ def test_appeal_access_control_and_finalized_guards(direct_vm, direct_deploy, di
     direct_vm.sender = direct_alice
 
     contract.create_agreement("ag_appeal_guard", sample_parties, canonical_obligations, direct_alice, direct_bob)
-    contract.submit_evidence("ag_appeal_guard", "ev1", "Doc", "ref", "Delivered 1000 units on 2026-08-28.")
+    contract.submit_evidence("ag_appeal_guard", "ev1", "Doc", "https://evidence.example/ref", "Delivered 1000 units on 2026-08-28.")
 
     llm_payload = {
         "extractions": [
@@ -87,6 +91,9 @@ def test_appeal_access_control_and_finalized_guards(direct_vm, direct_deploy, di
 
     # Finalize agreement
     direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("[EXPECTED] Cannot finalize while appeal window is active"):
+        contract.finalize("ag_appeal_guard")
+    direct_vm.warp("2099-01-01T00:00:00Z")
     contract.finalize("ag_appeal_guard")
 
     ag = contract.get_agreement("ag_appeal_guard")

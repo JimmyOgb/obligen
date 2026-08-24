@@ -11,21 +11,21 @@ def test_canonical_scenario_fulfilled(direct_vm, direct_deploy, direct_alice, di
         "ag_canonical",
         "ev_receipt",
         "Delivery receipt",
-        "doc/receipt.pdf",
+        "https://evidence.example/doc/receipt.pdf",
         "Delivered 1000 units of widgets to XYZ Manufacturing on 2026-08-28. Received in good condition.",
     )
     contract.submit_evidence(
         "ag_canonical",
         "ev_tracking",
         "Tracking info",
-        "freight/trk/9882",
+        "https://evidence.example/freight/trk/9882",
         "Carrier: ABC Logistics. Status: Delivered. Timestamp: 2026-08-28 14:00.",
     )
     contract.submit_evidence(
         "ag_canonical",
         "ev_invoice",
         "Final invoice",
-        "inv/2026-089",
+        "https://evidence.example/inv/2026-089",
         "Invoice for 1000 units delivered on 2026-08-28.",
     )
 
@@ -99,7 +99,7 @@ def test_numeric_comparison_operators(direct_vm, direct_deploy, direct_alice, di
     ]
 
     contract.create_agreement("ag_num_ops", sample_parties, obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_num_ops", "ev_metrics", "Metrics", "ref", "Delivered 120 units, 2 defects, 3 servers deployed.")
+    contract.submit_evidence("ag_num_ops", "ev_metrics", "Metrics", "https://evidence.example/ref", "Delivered 120 units, 2 defects, 3 servers deployed.")
 
     llm_payload = {
         "extractions": [
@@ -123,7 +123,7 @@ def test_numeric_below_target_not_fulfilled(direct_vm, direct_deploy, direct_ali
     direct_vm.sender = direct_alice
 
     contract.create_agreement("ag_low_qty", sample_parties, canonical_obligations, direct_alice, direct_bob)
-    contract.submit_evidence("ag_low_qty", "ev_short", "Shortage receipt", "ref", "Delivered 600 units.")
+    contract.submit_evidence("ag_low_qty", "ev_short", "Shortage receipt", "https://evidence.example/ref", "Delivered 600 units.")
 
     llm_payload = {
         "extractions": [
@@ -144,7 +144,7 @@ def test_numeric_malformed_evidence_insufficient(direct_vm, direct_deploy, direc
     direct_vm.sender = direct_alice
 
     contract.create_agreement("ag_mal_num", sample_parties, canonical_obligations, direct_alice, direct_bob)
-    contract.submit_evidence("ag_mal_num", "ev_vague", "Vague note", "ref", "Some items were delivered.")
+    contract.submit_evidence("ag_mal_num", "ev_vague", "Vague note", "https://evidence.example/ref", "Some items were delivered.")
 
     llm_payload = {
         "extractions": [
@@ -184,7 +184,7 @@ def test_deadline_evaluations(direct_vm, direct_deploy, direct_alice, direct_bob
     ]
 
     contract.create_agreement("ag_dl_test", sample_parties, dl_obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_dl_test", "ev_dates", "Dates", "ref", "First delivered 2026-08-20. Second delivered 2026-09-01.")
+    contract.submit_evidence("ag_dl_test", "ev_dates", "Dates", "https://evidence.example/ref", "First delivered 2026-08-20. Second delivered 2026-09-01.")
 
     llm_payload = {
         "extractions": [
@@ -217,7 +217,7 @@ def test_deadline_after_deadline_not_fulfilled(direct_vm, direct_deploy, direct_
     ]
 
     contract.create_agreement("ag_late_dl", sample_parties, obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_late_dl", "ev_late_log", "Late log", "ref", "Delivered 2026-09-05.")
+    contract.submit_evidence("ag_late_dl", "ev_late_log", "Late log", "https://evidence.example/ref", "Delivered 2026-09-05.")
 
     llm_payload = {
         "extractions": [
@@ -249,7 +249,7 @@ def test_deadline_malformed_date_insufficient(direct_vm, direct_deploy, direct_a
     ]
 
     contract.create_agreement("ag_bad_date", sample_parties, obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_bad_date", "ev_vague_date", "Note", "ref", "Delivered sometime late August.")
+    contract.submit_evidence("ag_bad_date", "ev_vague_date", "Note", "https://evidence.example/ref", "Delivered sometime late August.")
 
     llm_payload = {
         "extractions": [
@@ -287,7 +287,7 @@ def test_semantic_evaluations(direct_vm, direct_deploy, direct_alice, direct_bob
     ]
 
     contract.create_agreement("ag_sem_test", sample_parties, obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_sem_test", "ev_lab", "Lab reports", "ref", "Grade-A certified. Weld test detected internal cracking.")
+    contract.submit_evidence("ag_sem_test", "ev_lab", "Lab reports", "https://evidence.example/ref", "Grade-A certified. Weld test detected internal cracking.")
 
     llm_payload = {
         "extractions": [
@@ -347,7 +347,7 @@ def test_multiple_obligations_hybrid_aggregation(direct_vm, direct_deploy, direc
     ]
 
     contract.create_agreement("ag_hybrid_all", sample_parties, multi_obs, direct_alice, direct_bob)
-    contract.submit_evidence("ag_hybrid_all", "ev_bundle", "All evidence", "ref", "Delivered 1000 units on 2026-08-25. QA passed.")
+    contract.submit_evidence("ag_hybrid_all", "ev_bundle", "All evidence", "https://evidence.example/ref", "Delivered 1000 units on 2026-08-25. QA passed.")
 
     llm_payload = {
         "extractions": [

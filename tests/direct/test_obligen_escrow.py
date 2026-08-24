@@ -37,7 +37,7 @@ def test_escrow_exact_funding_and_lock(direct_vm, direct_deploy, direct_alice, d
 
     # Submit evidence and verify -> transitions escrow to LOCKED
     direct_vm.value = 0
-    contract.submit_evidence("ag_escrow_1", "ev1", "Receipt", "ref", "Delivered 1000 units on 2026-08-28.")
+    contract.submit_evidence("ag_escrow_1", "ev1", "Receipt", "https://evidence.example/ref", "Delivered 1000 units on 2026-08-28.")
 
     llm_payload = {
         "extractions": [

@@ -12,7 +12,7 @@ def test_settle_fulfilled_releases_to_creditor(direct_vm, direct_deploy, direct_
     contract.fund_escrow("ag_settle_rel")
     direct_vm.value = 0
 
-    contract.submit_evidence("ag_settle_rel", "ev1", "Proof", "ref", "Delivered 1000 units.")
+    contract.submit_evidence("ag_settle_rel", "ev1", "Proof", "https://evidence.example/ref", "Delivered 1000 units.")
     llm_payload = {
         "extractions": [
             {"id": "delivery_001", "evidence_sufficient": True, "observed_numeric": 1000, "explanation": "Complete."}
@@ -28,6 +28,9 @@ def test_settle_fulfilled_releases_to_creditor(direct_vm, direct_deploy, direct_
         contract.settle("ag_settle_rel")
 
     # Finalize agreement
+    with direct_vm.expect_revert("[EXPECTED] Cannot finalize while appeal window is active"):
+        contract.finalize("ag_settle_rel")
+    direct_vm.warp("2099-01-01T00:00:00Z")
     contract.finalize("ag_settle_rel")
     ag = contract.get_agreement("ag_settle_rel")
     assert ag["status"] == "FINALIZED"
@@ -58,7 +61,7 @@ def test_settle_not_fulfilled_refunds_to_debtor(direct_vm, direct_deploy, direct
     contract.fund_escrow("ag_settle_ref")
     direct_vm.value = 0
 
-    contract.submit_evidence("ag_settle_ref", "ev1", "Proof", "ref", "Delivered only 400 units.")
+    contract.submit_evidence("ag_settle_ref", "ev1", "Proof", "https://evidence.example/ref", "Delivered only 400 units.")
     llm_payload = {
         "extractions": [
             {"id": "delivery_001", "evidence_sufficient": True, "observed_numeric": 400, "explanation": "Incomplete delivery."}
@@ -68,6 +71,7 @@ def test_settle_not_fulfilled_refunds_to_debtor(direct_vm, direct_deploy, direct
     direct_vm.mock_llm(r".*ObliGen Intelligent Contract fact extraction engine.*", json.dumps(llm_payload))
 
     contract.verify("ag_settle_ref")
+    direct_vm.warp("2099-01-01T00:00:00Z")
     contract.finalize("ag_settle_ref")
 
     # Settle -> Refunds funds to debtor Alice
@@ -94,10 +98,12 @@ def test_settle_insufficient_evidence_remains_locked(direct_vm, direct_deploy, d
 
     # No evidence submitted -> resolves to INSUFFICIENT_EVIDENCE
     contract.verify("ag_settle_insuff")
-    contract.finalize("ag_settle_insuff")
+    direct_vm.warp("2099-01-01T00:00:00Z")
+    with direct_vm.expect_revert("[EXPECTED] Cannot finalize without a consequential validator consensus"):
+        contract.finalize("ag_settle_insuff")
 
     # Settlement must revert and preserve LOCKED status
-    with direct_vm.expect_revert("[EXPECTED] Cannot settle escrow with INSUFFICIENT_EVIDENCE; funds remain LOCKED"):
+    with direct_vm.expect_revert("[EXPECTED] Cannot settle agreement before FINALIZED state"):
         contract.settle("ag_settle_insuff")
 
     ag = contract.get_agreement("ag_settle_insuff")

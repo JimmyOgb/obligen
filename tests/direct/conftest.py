@@ -1,5 +1,14 @@
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def verified_source_fixture(direct_vm):
+    """Make legacy direct scenarios exercise the contract web acquisition path."""
+    direct_vm.mock_web(
+        r"https://evidence\.example/.*",
+        {"status": 200, "body": "Canonical acquired evidence source."},
+    )
+
 @pytest.fixture
 def sample_parties(direct_alice, direct_bob):
     return [direct_alice, direct_bob]

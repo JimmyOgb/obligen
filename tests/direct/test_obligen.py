@@ -88,7 +88,7 @@ def test_submit_evidence_access_control_and_deduplication(
         "ag_ev_test",
         "ev_001",
         "Delivery receipt #101",
-        "warehouse/receipts/101.pdf",
+        "https://evidence.example/warehouse/receipts/101.pdf",
         "Delivered 1000 units on 2026-08-25.",
     )
 
@@ -98,7 +98,7 @@ def test_submit_evidence_access_control_and_deduplication(
         "ag_ev_test",
         "ev_002",
         "Bill of lading BOL-552",
-        "carrier/bol/552",
+        "https://evidence.example/carrier/bol/552",
         "Signed BOL confirming arrival.",
     )
 
@@ -123,7 +123,7 @@ def test_submit_evidence_access_control_and_deduplication(
             "ag_ev_test",
             "ev_001",
             "Duplicate ID attempt",
-            "ref",
+            "https://evidence.example/ref",
             "content",
         )
 
@@ -133,6 +133,6 @@ def test_submit_evidence_access_control_and_deduplication(
             "non_existent_ag",
             "ev_003",
             "desc",
-            "ref",
+            "https://evidence.example/ref-2",
             "content",
         )
