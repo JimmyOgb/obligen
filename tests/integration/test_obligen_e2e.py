@@ -25,6 +25,7 @@ def test_obligen_source_schema_is_locally_valid():
         "fund_escrow",
         "get_agreement",
         "get_verification",
+        "recover_insufficient_evidence",
         "settle",
         "submit_evidence",
         "verify",

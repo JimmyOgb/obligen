@@ -7,11 +7,13 @@ ObliGen is a GenLayer Intelligent Contract for verifying whether business-agreem
 - **Network:** GenLayer StudioNet
 - **Contract:** `ObliGen`
 - **Deployment:** Manually deployed
-- **Contract address:** `0x342f2F82Db062589d2Fc434Ff5EBED051E5bfa83`
-- **Explorer:** https://explorer-studio.genlayer.com/address/0x342f2F82Db062589d2Fc434Ff5EBED051E5bfa83
-- **Final source SHA-256:** `0415a3664babaef45282802ac3b4e62154ec6eb909c3c881992b0b0fedaa45a5`
+- **Contract address:** `0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2`
+- **Explorer:** https://explorer-studio.genlayer.com/address/0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2
+- **Final local source SHA-256:** `BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`
+- **Source size:** 52,466 bytes
+- **Deployed source verification status:** **UNVERIFIED** (the currently deployed contract has not been cryptographically matched to the final local source hash)
 
-> **Deployment note:** Codex did not perform the deployment. The address above is the manually deployed contract address supplied for this project.
+> **Deployment note:** Deployment is strictly manual. No automated deployment was performed. The deployed contract must be verified against the exact source hash before submission. The currently deployed instance remains UNVERIFIED.
 
 ## What ObliGen Does
 
@@ -63,7 +65,7 @@ Appeal re-verification is commitment-locked. The newly acquired representation m
 | State | Valid transitions |
 |---|---|
 | `ACTIVE` | `verify` → `VERIFIED`; `fund_escrow` → `FUNDED` |
-| `VERIFIED` | `appeal` → `REVERIFIED`; after deadline → `FINALIZED` |
+| `VERIFIED` | `appeal` → `REVERIFIED`; insufficient evidence → `recover_insufficient_evidence` → `ACTIVE`; after deadline → `FINALIZED` |
 | `REVERIFIED` | after deadline → `FINALIZED` |
 | `FINALIZED` | `settle` → `RELEASED` or `REFUNDED` |
 | `RELEASED` | terminal |
@@ -80,6 +82,16 @@ Appeal re-verification is commitment-locked. The newly acquired representation m
 | `LOCKED` | not-fulfilled settlement → `REFUNDED` |
 | `LOCKED` | insufficient evidence → remains locked |
 
+When verification returns `INSUFFICIENT_EVIDENCE`, escrow remains `LOCKED` and
+the result cannot be finalized or settled. A recognized party may call
+`recover_insufficient_evidence`, which reopens only that agreement as `ACTIVE`.
+The recovery mechanism is strictly bounded (`MAX_RECOVERY_ATTEMPTS = 1`) to prevent
+unlimited retry or DoS attacks. A recognized party can submit bounded additional evidence
+(up to `MAX_EVIDENCE_ITEMS = 64`) and call `verify` again. The retry preserves the original
+evidence baseline and reverts if previous source commitments changed. Escrow remains `LOCKED`
+throughout recovery; fresh validator-backed verification and the standard appeal and
+finalization guards are required before any settlement can occur.
+
 No public method can settle escrow without:
 
 1. acquired and verified evidence;
@@ -92,6 +104,7 @@ No public method can settle escrow without:
 - `create_agreement()` — permissionless agreement creation.
 - `fund_escrow()` — debtor-only escrow funding.
 - `submit_evidence()` — recognized party submits evidence for an active agreement.
+- `recover_insufficient_evidence()` — recognized party reopens only an insufficient-evidence result for additional evidence; escrow stays locked.
 - `verify()` — permissionless verification action.
 - `appeal()` — recognized party can trigger the single allowed appeal.
 - `finalize()` — permissionless finalization after all guards pass.
@@ -127,11 +140,11 @@ GenLayer consensus protects against evaluator disagreement, but unanimous evalua
 
 ## Verification
 
-Latest direct security tests:
+Latest direct security and regression tests:
 
 ```text
 pytest tests/direct/ -q
-36 passed in 5.49s
+52 passed in 9.26s
 ```
 
 Contract validation:
@@ -139,7 +152,7 @@ Contract validation:
 ```text
 genvm-lint check contracts/ObliGen.py --json
 ok: true
-9 methods, 2 view methods, 7 write methods
+10 methods, 2 view methods, 8 write methods
 ```
 
 Schema validation:
@@ -149,40 +162,46 @@ genvm-lint schema contracts/ObliGen.py --json
 ok: true
 ```
 
-## Source Integrity
+## Source Integrity and Verification Procedure
 
-Final `contracts/ObliGen.py` SHA-256:
+Deterministic source-verification is automated via `scripts/verify_source.py`:
 
-```text
-0415a3664babaef45282802ac3b4e62154ec6eb909c3c881992b0b0fedaa45a5
+```bash
+python scripts/verify_source.py
 ```
 
-Use this hash to verify that the reviewed source corresponds to the final hardened contract.
+This procedure computes and records in `source_verification.json`:
+- **Contract Name:** `ObliGen`
+- **Source File:** `contracts/ObliGen.py`
+- **Source Size:** 52,466 bytes
+- **Final SHA-256 (uppercase):** `BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`
+- **Final SHA-256 (lowercase):** `be985ce106b497b348afa91f12ba1192a9bf13d73cb80bb64d5d049a3d6d7333`
+- **Linter Status:** Passed (`ok: true`)
+- **Schema Status:** Passed (`ok: true`)
+- **Deployed Match:** `UNVERIFIED`
 
 ## Deployment
 
 Deployment is intentionally a manual operational step.
 
-**Codex should not deploy the contract.**
+**Codex must not deploy the contract.**
 
-Current deployed instance:
-
-`0x342f2F82Db062589d2Fc434Ff5EBED051E5bfa83`
-
-Explorer:
-
-https://explorer-studio.genlayer.com/address/0x342f2F82Db062589d2Fc434Ff5EBED051E5bfa83
+- Current recorded instance: `0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2`
+- Explorer: https://explorer-studio.genlayer.com/address/0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2
+- **Deployed-Source Verification:** The deployed contract at the address above has not been cryptographically matched to the final local source hash (`BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`) and therefore explicitly remains **UNVERIFIED**.
+- The deployed contract must be manually deployed and cryptographically verified against the exact source hash before submission.
 
 ## Repository Structure
 
 ```text
 contracts/
   ObliGen.py
-
+scripts/
+  verify_source.py
 tests/
   direct/
   integration/
-
+source_verification.json
 README.md
 ```
 

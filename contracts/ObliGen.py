@@ -12,6 +12,7 @@ ERROR_LLM = "[LLM_ERROR]"
 MAX_SOURCE_EXCERPT_LENGTH = 2000
 MAX_AGREEMENT_ID_LENGTH = 128
 MAX_EVIDENCE_ID_LENGTH = 128
+MAX_OBLIGATION_ID_LENGTH = 128
 MAX_DESCRIPTION_LENGTH = 2000
 MAX_SOURCE_REFERENCE_LENGTH = 2048
 MAX_PARTY_CONTENT_LENGTH = 4000
@@ -20,6 +21,7 @@ MAX_PARTIES = 32
 MAX_OBLIGATIONS = 64
 MAX_EVIDENCE_ITEMS = 64
 APPEAL_WINDOW_SECONDS = 24 * 60 * 60
+MAX_RECOVERY_ATTEMPTS = 1
 
 
 @allow_storage
@@ -83,6 +85,8 @@ class Agreement:
     obligations_json: str
     evidence_json: str
     results_json: str
+    recovery_baseline_evidence_json: str
+    recovery_count: u256
 
 
 def _handle_leader_error(leaders_res: gl.vm.Result, leader_fn) -> bool:
@@ -390,6 +394,128 @@ def _unverified_evidence_result(obs_data: list[dict], evidence_sources: list[dic
     }
 
 
+def _has_complete_unique_id_set(items: list[dict], id_key: str, expected_ids: set[str]) -> bool:
+    """Require a one-to-one, canonical ID set for a consequential result."""
+    if not isinstance(items, list):
+        return False
+    max_len = MAX_OBLIGATION_ID_LENGTH if id_key == "id" else MAX_EVIDENCE_ID_LENGTH
+    actual_ids = []
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        item_id = item.get(id_key)
+        if not isinstance(item_id, str) or not item_id.strip():
+            return False
+        if len(item_id) > max_len:
+            return False
+        actual_ids.append(item_id)
+    return len(actual_ids) == len(set(actual_ids)) and set(actual_ids) == expected_ids
+
+
+def _consensus_results_equivalent(
+    leader_data: dict,
+    validator_data: dict,
+    expected_obligation_ids: set[str],
+    expected_evidence_ids: set[str],
+) -> bool:
+    """Compare every leader/validator field that can affect settlement."""
+    if not isinstance(leader_data, dict) or not isinstance(validator_data, dict):
+        return False
+    if leader_data.get("agreement_status") != validator_data.get("agreement_status"):
+        return False
+    if leader_data.get("agreement_status") not in (
+        "FULFILLED",
+        "NOT_FULFILLED",
+        "INSUFFICIENT_EVIDENCE",
+    ):
+        return False
+
+    leader_obs = leader_data.get("obligations", [])
+    validator_obs = validator_data.get("obligations", [])
+    if not _has_complete_unique_id_set(leader_obs, "id", expected_obligation_ids):
+        return False
+    if not _has_complete_unique_id_set(validator_obs, "id", expected_obligation_ids):
+        return False
+    validator_by_id = {item["id"]: item for item in validator_obs}
+    for leader_obligation in leader_obs:
+        validator_obligation = validator_by_id[leader_obligation["id"]]
+        if any(
+            leader_obligation.get(field) != validator_obligation.get(field)
+            for field in (
+                "status",
+                "evidence_sufficient",
+                "observed_fact",
+                "rule_type",
+                "target_value",
+                "comparison_op",
+            )
+        ):
+            return False
+
+    leader_evs = leader_data.get("evidence_sources", [])
+    validator_evs = validator_data.get("evidence_sources", [])
+    if not _has_complete_unique_id_set(leader_evs, "evidence_id", expected_evidence_ids):
+        return False
+    if not _has_complete_unique_id_set(validator_evs, "evidence_id", expected_evidence_ids):
+        return False
+    validator_evidence_by_id = {item["evidence_id"]: item for item in validator_evs}
+    for leader_evidence in leader_evs:
+        validator_evidence = validator_evidence_by_id[leader_evidence["evidence_id"]]
+        if any(
+            leader_evidence.get(field) != validator_evidence.get(field)
+            for field in (
+                "source_reference",
+                "source_acquisition_status",
+                # finalize() consumes this exact persisted field.
+                "source_verification_status",
+                "source_hash",
+                "evidence_commitment",
+                "canonical_source_content",
+            )
+        ):
+            return False
+    return True
+
+
+def _evidence_commitments_match(previous_evidence: list[dict], fresh_evidence: list[dict]) -> bool:
+    """Keep original evidence commitments stable across recovery retries."""
+    expected_ids = {
+        item.get("evidence_id")
+        for item in previous_evidence
+        if isinstance(item, dict) and isinstance(item.get("evidence_id"), str)
+    }
+    if not _has_complete_unique_id_set(previous_evidence, "evidence_id", expected_ids):
+        return False
+    fresh_ids = {
+        item.get("evidence_id")
+        for item in fresh_evidence
+        if isinstance(item, dict) and isinstance(item.get("evidence_id"), str)
+    }
+    # Recovery may append new evidence, but every fresh ID must still be
+    # non-empty, unique, valid, and represented by the acquired result.
+    if not _has_complete_unique_id_set(fresh_evidence, "evidence_id", fresh_ids):
+        return False
+
+    fresh_by_id = {item["evidence_id"]: item for item in fresh_evidence}
+    for previous in previous_evidence:
+        if previous["evidence_id"] not in fresh_by_id:
+            return False
+        fresh = fresh_by_id[previous["evidence_id"]]
+        if any(
+            previous.get(field) != fresh.get(field)
+            for field in (
+                "source_reference",
+                "source_acquisition_status",
+                "source_hash",
+                "evidence_commitment",
+                "canonical_source_content",
+                "source_verification_status",
+            )
+        ):
+            return False
+    return True
+
+
 def _acquire_evidence_source(ev: dict) -> dict:
     ev_id = str(ev.get("evidence_id", ""))
     submitted_by = str(ev.get("submitted_by", ""))
@@ -652,65 +778,23 @@ Return JSON ONLY in this exact structure:
             return _handle_leader_error(leaders_res, leader_fn)
 
         leader_data = leaders_res.calldata
-        if not isinstance(leader_data, dict):
-            return False
-
         validator_data = leader_fn()
-
-        if leader_data.get("agreement_status") != validator_data.get("agreement_status"):
-            return False
-
-        leader_obs = leader_data.get("obligations", [])
-        validator_obs = validator_data.get("obligations", [])
-
-        if len(leader_obs) != len(validator_obs):
-            return False
-
-        v_map = {vo["id"]: vo for vo in validator_obs if isinstance(vo, dict) and "id" in vo}
-
-        for lo in leader_obs:
-            if not isinstance(lo, dict) or "id" not in lo:
-                return False
-            lid = lo["id"]
-            if lid not in v_map:
-                return False
-            vo = v_map[lid]
-
-            if lo.get("status") != vo.get("status"):
-                return False
-            if lo.get("evidence_sufficient") != vo.get("evidence_sufficient"):
-                return False
-            if lo.get("observed_fact") != vo.get("observed_fact"):
-                return False
-
-        leader_evs = leader_data.get("evidence_sources", [])
-        validator_evs = validator_data.get("evidence_sources", [])
-
-        if len(leader_evs) != len(validator_evs):
-            return False
-
-        v_ev_map = {ve["evidence_id"]: ve for ve in validator_evs if isinstance(ve, dict) and "evidence_id" in ve}
-
-        for le in leader_evs:
-            if not isinstance(le, dict) or "evidence_id" not in le:
-                return False
-            leid = le["evidence_id"]
-            if leid not in v_ev_map:
-                return False
-            ve = v_ev_map[leid]
-
-            if le.get("source_reference") != ve.get("source_reference"):
-                return False
-            if le.get("source_acquisition_status") != ve.get("source_acquisition_status"):
-                return False
-            if le.get("source_hash") != ve.get("source_hash"):
-                return False
-            if le.get("evidence_commitment") != ve.get("evidence_commitment"):
-                return False
-            if le.get("canonical_source_content") != ve.get("canonical_source_content"):
-                return False
-
-        return True
+        expected_obligation_ids = {
+            ob.get("obligation_id")
+            for ob in obs_data
+            if isinstance(ob, dict) and isinstance(ob.get("obligation_id"), str)
+        }
+        expected_evidence_ids = {
+            ev.get("evidence_id")
+            for ev in ev_data
+            if isinstance(ev, dict) and isinstance(ev.get("evidence_id"), str)
+        }
+        return _consensus_results_equivalent(
+            leader_data,
+            validator_data,
+            expected_obligation_ids,
+            expected_evidence_ids,
+        )
 
     return gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
 
@@ -768,12 +852,12 @@ class ObliGen(gl.Contract):
         obs_list = []
         for ob_dict in obligations:
             ob_id = ob_dict.get("obligation_id", "")
-            if not ob_id or ob_id in seen_obs:
+            if not isinstance(ob_id, str) or not ob_id.strip() or ob_id in seen_obs:
                 raise gl.vm.UserError(
                     f"{ERROR_EXPECTED} Invalid or duplicate obligation ID: '{ob_id}'"
                 )
-            if len(str(ob_id)) > MAX_EVIDENCE_ID_LENGTH:
-                raise gl.vm.UserError(f"{ERROR_EXPECTED} Obligation ID exceeds {MAX_EVIDENCE_ID_LENGTH} characters")
+            if len(ob_id) > MAX_OBLIGATION_ID_LENGTH:
+                raise gl.vm.UserError(f"{ERROR_EXPECTED} Obligation ID exceeds {MAX_OBLIGATION_ID_LENGTH} characters")
             seen_obs.add(ob_id)
 
             rule_type = str(ob_dict.get("rule_type", "SEMANTIC")).upper()
@@ -826,6 +910,8 @@ class ObliGen(gl.Contract):
             obligations_json=json.dumps(obs_list),
             evidence_json=json.dumps([]),
             results_json=json.dumps([]),
+            recovery_baseline_evidence_json="",
+            recovery_count=u256(0),
         )
 
         self.agreements[agreement_id] = agreement
@@ -892,7 +978,7 @@ class ObliGen(gl.Contract):
                 f"{ERROR_EXPECTED} Sender {sender_str} is not a recognized party of agreement '{agreement_id}'"
             )
 
-        if not evidence_id or evidence_id.strip() == "":
+        if not isinstance(evidence_id, str) or not evidence_id.strip():
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Evidence ID cannot be empty")
         if len(evidence_id) > MAX_EVIDENCE_ID_LENGTH:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Evidence ID exceeds {MAX_EVIDENCE_ID_LENGTH} characters")
@@ -933,6 +1019,48 @@ class ObliGen(gl.Contract):
         self.agreements[agreement_id] = agreement
 
     @gl.public.write
+    def recover_insufficient_evidence(self, agreement_id: str) -> None:
+        """Re-open only an insufficient-evidence result for more evidence.
+
+        Escrow remains LOCKED and the agreement cannot settle while ACTIVE.
+        A recognized party may add evidence, after which verify() performs a
+        fresh validator-backed result and restores the normal appeal flow.
+        """
+        if agreement_id not in self.agreements:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement '{agreement_id}' not found")
+
+        agreement = self.agreements[agreement_id]
+        if agreement.status != "VERIFIED" or agreement.verification_status != "INSUFFICIENT_EVIDENCE":
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Can only recover VERIFIED insufficient-evidence agreements"
+            )
+        if agreement.escrow_amount > 0 and agreement.escrow_status != "LOCKED":
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Insufficient-evidence escrow must remain LOCKED"
+            )
+
+        parties = json.loads(agreement.parties_json)
+        if str(gl.message.sender_address) not in parties:
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Sender {gl.message.sender_address} is not a recognized party of agreement '{agreement_id}'"
+            )
+
+        if agreement.recovery_count >= MAX_RECOVERY_ATTEMPTS:
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Agreement '{agreement_id}' has already reached the recovery limit (limit: {MAX_RECOVERY_ATTEMPTS})"
+            )
+
+        agreement.recovery_count = u256(int(agreement.recovery_count) + 1)
+        # This is the sole recovery transition. It does not release/refund
+        # escrow, reset the appeal count, or permit settlement.
+        # Capture the pre-recovery evidence before additional evidence can be
+        # appended; verify() checks this baseline before replacing evidence.
+        agreement.recovery_baseline_evidence_json = agreement.evidence_json
+        agreement.status = "ACTIVE"
+        agreement.appeal_deadline = ""
+        self.agreements[agreement_id] = agreement
+
+    @gl.public.write
     def verify(self, agreement_id: str) -> dict:
         if agreement_id not in self.agreements:
             raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement '{agreement_id}' not found")
@@ -943,15 +1071,33 @@ class ObliGen(gl.Contract):
                 f"{ERROR_EXPECTED} Agreement '{agreement_id}' is not in ACTIVE state (status: {agreement.status})"
             )
 
-        if agreement.escrow_amount > 0 and agreement.escrow_status != "FUNDED":
+        retrying_locked_insufficient = (
+            agreement.escrow_amount > 0
+            and agreement.escrow_status == "LOCKED"
+            and agreement.verification_status == "INSUFFICIENT_EVIDENCE"
+        )
+        retrying_recovery = bool(agreement.recovery_baseline_evidence_json) or retrying_locked_insufficient
+        if agreement.escrow_amount > 0 and agreement.escrow_status != "FUNDED" and not retrying_locked_insufficient:
             raise gl.vm.UserError(
                 f"{ERROR_EXPECTED} Cannot verify agreement with unfunded escrow (status: {agreement.escrow_status})"
             )
 
         obs_data = json.loads(agreement.obligations_json)
         ev_data = json.loads(agreement.evidence_json)
+        previous_evidence = (
+            json.loads(agreement.recovery_baseline_evidence_json)
+            if agreement.recovery_baseline_evidence_json
+            else []
+        )
 
         consensus_result = _run_hybrid_consensus(obs_data, ev_data)
+
+        if retrying_recovery and previous_evidence and not _evidence_commitments_match(
+            previous_evidence, consensus_result.get("evidence_sources", [])
+        ):
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Recovery evidence commitment changed"
+            )
 
         agreement.status = "VERIFIED"
         if agreement.escrow_amount > 0:
@@ -961,6 +1107,7 @@ class ObliGen(gl.Contract):
         agreement.verification_explanation = consensus_result["explanation"]
         agreement.evidence_json = json.dumps(consensus_result.get("evidence_sources", ev_data))
         agreement.results_json = json.dumps(consensus_result["obligations"])
+        agreement.recovery_baseline_evidence_json = ""
 
         self.agreements[agreement_id] = agreement
 
@@ -1013,6 +1160,7 @@ class ObliGen(gl.Contract):
             if (
                 current.get("source_reference") != previous.get("source_reference")
                 or current.get("source_hash") != previous.get("source_hash")
+                or current.get("source_verification_status") != previous.get("source_verification_status")
                 or current.get("evidence_commitment") != previous.get("evidence_commitment")
                 or current.get("canonical_source_content") != previous.get("canonical_source_content")
             ):
@@ -1125,6 +1273,7 @@ class ObliGen(gl.Contract):
             "obligations": json.loads(agreement.obligations_json),
             "evidence_list": json.loads(agreement.evidence_json),
             "results": json.loads(agreement.results_json),
+            "recovery_count": agreement.recovery_count,
         }
 
     @gl.public.view
@@ -1143,4 +1292,5 @@ class ObliGen(gl.Contract):
             "appeal_deadline": agreement.appeal_deadline,
             "escrow_status": agreement.escrow_status,
             "obligations": json.loads(agreement.results_json),
+            "recovery_count": agreement.recovery_count,
         }

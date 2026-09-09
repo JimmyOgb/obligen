@@ -1,0 +1,213 @@
+{
+  "contract_name": "ObliGen",
+  "contract_file": "contracts/ObliGen.py",
+  "sha256": "BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333",
+  "sha256_lower": "be985ce106b497b348afa91f12ba1192a9bf13d73cb80bb64d5d049a3d6d7333",
+  "source_size_bytes": 52466,
+  "linter_check": {
+    "ok": true,
+    "lint": {
+      "ok": true,
+      "passed": 3
+    },
+    "validate": {
+      "ok": true,
+      "contract": "ObliGen",
+      "methods": 10,
+      "view_methods": 2,
+      "write_methods": 8,
+      "ctor_params": 0,
+      "warnings": [
+        {
+          "code": "I200",
+          "msg": "py-genlayer: a newer runner is available (1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh). See https://github.com/genlayerlabs/genvm/releases for changes."
+        }
+      ]
+    }
+  },
+  "schema_validation": {
+    "ok": true,
+    "schema": {
+      "ctor": {
+        "params": [],
+        "kwparams": {}
+      },
+      "methods": {
+        "appeal": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "dict",
+          "payable": false
+        },
+        "create_agreement": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ],
+            [
+              "parties",
+              [
+                {
+                  "$rep": "address"
+                }
+              ]
+            ],
+            [
+              "obligations",
+              [
+                {
+                  "$rep": "dict"
+                }
+              ]
+            ],
+            [
+              "debtor",
+              "address"
+            ],
+            [
+              "creditor",
+              "address"
+            ],
+            [
+              "escrow_amount",
+              "int"
+            ],
+            [
+              "deadline",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
+        "finalize": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
+        "fund_escrow": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": true
+        },
+        "get_agreement": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": true,
+          "ret": "dict"
+        },
+        "get_verification": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": true,
+          "ret": "dict"
+        },
+        "recover_insufficient_evidence": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
+        "settle": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
+        "submit_evidence": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ],
+            [
+              "evidence_id",
+              "string"
+            ],
+            [
+              "description",
+              "string"
+            ],
+            [
+              "source_reference",
+              "string"
+            ],
+            [
+              "content",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
+        "verify": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "dict",
+          "payable": false
+        }
+      }
+    }
+  },
+  "deployment": {
+    "network": "GenLayer StudioNet",
+    "contract_address": "0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2",
+    "deployment_mode": "manual",
+    "cryptographically_matched_to_deployed": false,
+    "deployed_source_verification_status": "UNVERIFIED",
+    "notes": "Deployment is intentionally manual. The deployed instance at 0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2 has not been matched to the latest local source hash (BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333) and therefore remains UNVERIFIED."
+  }
+}
