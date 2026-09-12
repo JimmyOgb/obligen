@@ -78,7 +78,7 @@ class Agreement:
     appeal_count: u256
     appeal_deadline: str
     deadline: str
-    status: str  # "ACTIVE", "VERIFIED", "REVERIFIED", "FINALIZED"
+    status: str  # "ACTIVE", "VERIFIED", "REVERIFIED", "FINALIZED", "INSUFFICIENT_EVIDENCE_REFUNDED"
     verification_status: str  # "NONE", "FULFILLED", "NOT_FULFILLED", "INSUFFICIENT_EVIDENCE"
     verification_explanation: str
     parties_json: str
@@ -1248,6 +1248,66 @@ class ObliGen(gl.Contract):
             raise gl.vm.UserError(
                 f"{ERROR_EXPECTED} Unknown verification status '{agreement.verification_status}'"
             )
+
+    @gl.public.write
+    def terminal_refund(self, agreement_id: str) -> None:
+        """Safely refund escrow when verification remains INSUFFICIENT_EVIDENCE and recovery is exhausted.
+
+        Guarantees that escrowed funds cannot remain permanently locked if
+        recovery retries fail to produce a conclusive verification result.
+        Only callable by a recognized agreement party after the appeal window
+        has expired and the recovery limit (MAX_RECOVERY_ATTEMPTS) is exhausted.
+        """
+        if agreement_id not in self.agreements:
+            raise gl.vm.UserError(f"{ERROR_EXPECTED} Agreement '{agreement_id}' not found")
+
+        agreement = self.agreements[agreement_id]
+
+        parties = json.loads(agreement.parties_json)
+        sender_str = str(gl.message.sender_address)
+        if sender_str not in parties:
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Sender {sender_str} is not a recognized party of agreement '{agreement_id}'"
+            )
+
+        if agreement.status not in ("VERIFIED", "REVERIFIED"):
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Can only refund agreements in VERIFIED or REVERIFIED status (current: {agreement.status})"
+            )
+
+        if agreement.verification_status != "INSUFFICIENT_EVIDENCE":
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Terminal refund is only available for INSUFFICIENT_EVIDENCE agreements (current: {agreement.verification_status})"
+            )
+
+        if agreement.recovery_count < MAX_RECOVERY_ATTEMPTS:
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Cannot trigger terminal refund before recovery attempts are exhausted (current: {agreement.recovery_count}, required: {MAX_RECOVERY_ATTEMPTS})"
+            )
+
+        if _appeal_window_active(agreement.appeal_deadline):
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Cannot trigger terminal refund while appeal window is active"
+            )
+
+        if agreement.escrow_amount <= 0:
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Agreement '{agreement_id}' has zero escrow to refund"
+            )
+
+        if agreement.escrow_status != "LOCKED":
+            raise gl.vm.UserError(
+                f"{ERROR_EXPECTED} Cannot refund escrow with status '{agreement.escrow_status}' (must be LOCKED)"
+            )
+
+        recipient = agreement.debtor
+        agreement.escrow_status = "REFUNDED"
+        agreement.status = "INSUFFICIENT_EVIDENCE_REFUNDED"
+        self.agreements[agreement_id] = agreement
+
+        gl.get_contract_at(recipient).emit_transfer(
+            value=agreement.escrow_amount, on="finalized"
+        )
 
     @gl.public.view
     def get_agreement(self, agreement_id: str) -> dict:

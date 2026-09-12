@@ -1,9 +1,9 @@
 {
   "contract_name": "ObliGen",
   "contract_file": "contracts/ObliGen.py",
-  "sha256": "BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333",
-  "sha256_lower": "be985ce106b497b348afa91f12ba1192a9bf13d73cb80bb64d5d049a3d6d7333",
-  "source_size_bytes": 52466,
+  "sha256": "BE0D4A31EB900ED1413F1EA6D91FE224B978421C560E530F0B290A6D20B506D8",
+  "sha256_lower": "be0d4a31eb900ed1413f1ea6d91fe224b978421c560e530f0b290a6d20b506d8",
+  "source_size_bytes": 55218,
   "linter_check": {
     "ok": true,
     "lint": {
@@ -13,9 +13,9 @@
     "validate": {
       "ok": true,
       "contract": "ObliGen",
-      "methods": 10,
+      "methods": 11,
       "view_methods": 2,
-      "write_methods": 8,
+      "write_methods": 9,
       "ctor_params": 0,
       "warnings": [
         {
@@ -187,6 +187,18 @@
           "ret": "null",
           "payable": false
         },
+        "terminal_refund": {
+          "params": [
+            [
+              "agreement_id",
+              "string"
+            ]
+          ],
+          "kwparams": {},
+          "readonly": false,
+          "ret": "null",
+          "payable": false
+        },
         "verify": {
           "params": [
             [
@@ -208,6 +220,6 @@
     "deployment_mode": "manual",
     "cryptographically_matched_to_deployed": false,
     "deployed_source_verification_status": "UNVERIFIED",
-    "notes": "Deployment is intentionally manual. The deployed instance at 0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2 has not been matched to the latest local source hash (BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333) and therefore remains UNVERIFIED."
+    "notes": "Deployment is intentionally manual. The deployed instance at 0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2 has not been matched to the latest local source hash (BE0D4A31EB900ED1413F1EA6D91FE224B978421C560E530F0B290A6D20B506D8) and therefore remains UNVERIFIED."
   }
 }

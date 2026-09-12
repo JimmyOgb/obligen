@@ -28,6 +28,7 @@ def test_obligen_source_schema_is_locally_valid():
         "recover_insufficient_evidence",
         "settle",
         "submit_evidence",
+        "terminal_refund",
         "verify",
     }
 

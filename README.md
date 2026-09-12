@@ -9,8 +9,8 @@ ObliGen is a GenLayer Intelligent Contract for verifying whether business-agreem
 - **Deployment:** Manually deployed
 - **Contract address:** `0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2`
 - **Explorer:** https://explorer-studio.genlayer.com/address/0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2
-- **Final local source SHA-256:** `BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`
-- **Source size:** 52,466 bytes
+- **Final local source SHA-256:** `BE0D4A31EB900ED1413F1EA6D91FE224B978421C560E530F0B290A6D20B506D8`
+- **Source size:** 55,218 bytes
 - **Deployed source verification status:** **UNVERIFIED** (the currently deployed contract has not been cryptographically matched to the final local source hash)
 
 > **Deployment note:** Deployment is strictly manual. No automated deployment was performed. The deployed contract must be verified against the exact source hash before submission. The currently deployed instance remains UNVERIFIED.
@@ -65,11 +65,12 @@ Appeal re-verification is commitment-locked. The newly acquired representation m
 | State | Valid transitions |
 |---|---|
 | `ACTIVE` | `verify` → `VERIFIED`; `fund_escrow` → `FUNDED` |
-| `VERIFIED` | `appeal` → `REVERIFIED`; insufficient evidence → `recover_insufficient_evidence` → `ACTIVE`; after deadline → `FINALIZED` |
-| `REVERIFIED` | after deadline → `FINALIZED` |
+| `VERIFIED` | `appeal` → `REVERIFIED`; insufficient evidence → `recover_insufficient_evidence` → `ACTIVE`; after deadline → `FINALIZED`; recovery exhausted & after appeal deadline → `terminal_refund` → `INSUFFICIENT_EVIDENCE_REFUNDED` |
+| `REVERIFIED` | after deadline → `FINALIZED`; recovery exhausted & after appeal deadline → `terminal_refund` → `INSUFFICIENT_EVIDENCE_REFUNDED` |
 | `FINALIZED` | `settle` → `RELEASED` or `REFUNDED` |
 | `RELEASED` | terminal |
 | `REFUNDED` | terminal |
+| `INSUFFICIENT_EVIDENCE_REFUNDED` | terminal (recovery exhausted; locked escrow refunded to debtor) |
 
 ### Escrow states
 
@@ -80,7 +81,9 @@ Appeal re-verification is commitment-locked. The newly acquired representation m
 | `FUNDED` | successful verification → `LOCKED` |
 | `LOCKED` | fulfilled settlement → `RELEASED` |
 | `LOCKED` | not-fulfilled settlement → `REFUNDED` |
-| `LOCKED` | insufficient evidence → remains locked |
+| `LOCKED` | insufficient evidence → remains locked during active recovery & appeal window; recovery exhausted & after appeal deadline → `terminal_refund` → `REFUNDED` |
+
+### Recovery and Terminal Refund Resolution Path
 
 When verification returns `INSUFFICIENT_EVIDENCE`, escrow remains `LOCKED` and
 the result cannot be finalized or settled. A recognized party may call
@@ -89,8 +92,19 @@ The recovery mechanism is strictly bounded (`MAX_RECOVERY_ATTEMPTS = 1`) to prev
 unlimited retry or DoS attacks. A recognized party can submit bounded additional evidence
 (up to `MAX_EVIDENCE_ITEMS = 64`) and call `verify` again. The retry preserves the original
 evidence baseline and reverts if previous source commitments changed. Escrow remains `LOCKED`
-throughout recovery; fresh validator-backed verification and the standard appeal and
-finalization guards are required before any settlement can occur.
+throughout recovery.
+
+**What happens if the retry still produces `INSUFFICIENT_EVIDENCE`:**
+If the recovery retry still evaluates to `INSUFFICIENT_EVIDENCE`, the recovery limit (`MAX_RECOVERY_ATTEMPTS = 1`)
+is exhausted, and further calls to `recover_insufficient_evidence` are rejected. Normal `finalize()` and
+`settle()` also remain blocked because no consequential consensus (`FULFILLED` or `NOT_FULFILLED`) was achieved.
+To guarantee that funds cannot remain permanently locked, ObliGen provides a deterministic, bounded
+terminal resolution path: `terminal_refund(agreement_id)`.
+
+- **Authorization rule:** Only a recognized agreement party (the debtor, creditor, or any party recorded in `parties`) may trigger `terminal_refund`. Calls by unauthorized third parties immediately revert.
+- **Timing and appeal guards:** `terminal_refund` is only callable when the agreement is in `VERIFIED` or `REVERIFIED` status, `verification_status == INSUFFICIENT_EVIDENCE`, `recovery_count >= MAX_RECOVERY_ATTEMPTS` (1), and the appeal window has expired (`not _appeal_window_active(appeal_deadline)`). This guarantees that an ordinary verification, recovery attempt, or appeal cannot be bypassed while it can still progress.
+- **Escrow accounting and state transition:** Escrow status transitions from `LOCKED` to `REFUNDED`. Agreement status transitions to `INSUFFICIENT_EVIDENCE_REFUNDED`. The escrowed native tokens are transferred back to the debtor (`agreement.debtor`) via `gl.get_contract_at(recipient).emit_transfer(value=agreement.escrow_amount, on="finalized")`.
+- **Double refund prevention:** Once `terminal_refund` executes, escrow is marked `REFUNDED` and agreement status is marked `INSUFFICIENT_EVIDENCE_REFUNDED`. Subsequent calls to `terminal_refund` revert because the status is terminal and escrow is no longer `LOCKED`. Subsequent calls to `settle`, `finalize`, `recover_insufficient_evidence`, and `verify` are similarly blocked. No funds can be refunded or withdrawn twice.
 
 No public method can settle escrow without:
 
@@ -105,6 +119,7 @@ No public method can settle escrow without:
 - `fund_escrow()` — debtor-only escrow funding.
 - `submit_evidence()` — recognized party submits evidence for an active agreement.
 - `recover_insufficient_evidence()` — recognized party reopens only an insufficient-evidence result for additional evidence; escrow stays locked.
+- `terminal_refund()` — recognized party safely refunds locked escrow to debtor when verification remains INSUFFICIENT_EVIDENCE, recovery is exhausted (MAX_RECOVERY_ATTEMPTS = 1), and appeal window has expired.
 - `verify()` — permissionless verification action.
 - `appeal()` — recognized party can trigger the single allowed appeal.
 - `finalize()` — permissionless finalization after all guards pass.
@@ -144,7 +159,7 @@ Latest direct security and regression tests:
 
 ```text
 pytest tests/direct/ -q
-52 passed in 9.26s
+57 passed
 ```
 
 Contract validation:
@@ -152,7 +167,7 @@ Contract validation:
 ```text
 genvm-lint check contracts/ObliGen.py --json
 ok: true
-10 methods, 2 view methods, 8 write methods
+11 methods, 2 view methods, 9 write methods
 ```
 
 Schema validation:
@@ -173,9 +188,9 @@ python scripts/verify_source.py
 This procedure computes and records in `source_verification.json`:
 - **Contract Name:** `ObliGen`
 - **Source File:** `contracts/ObliGen.py`
-- **Source Size:** 52,466 bytes
-- **Final SHA-256 (uppercase):** `BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`
-- **Final SHA-256 (lowercase):** `be985ce106b497b348afa91f12ba1192a9bf13d73cb80bb64d5d049a3d6d7333`
+- **Source Size:** 55,218 bytes
+- **Final SHA-256 (uppercase):** `BE0D4A31EB900ED1413F1EA6D91FE224B978421C560E530F0B290A6D20B506D8`
+- **Final SHA-256 (lowercase):** `be0d4a31eb900ed1413f1ea6d91fe224b978421c560e530f0b290a6d20b506d8`
 - **Linter Status:** Passed (`ok: true`)
 - **Schema Status:** Passed (`ok: true`)
 - **Deployed Match:** `UNVERIFIED`
@@ -188,7 +203,7 @@ Deployment is intentionally a manual operational step.
 
 - Current recorded instance: `0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2`
 - Explorer: https://explorer-studio.genlayer.com/address/0x30F5a6e4429438Cc4A3d67A240Af5d0f271c8fD2
-- **Deployed-Source Verification:** The deployed contract at the address above has not been cryptographically matched to the final local source hash (`BE985CE106B497B348AFA91F12BA1192A9BF13D73CB80BB64D5D049A3D6D7333`) and therefore explicitly remains **UNVERIFIED**.
+- **Deployed-Source Verification:** The deployed contract at the address above has not been cryptographically matched to the final local source hash (`BE0D4A31EB900ED1413F1EA6D91FE224B978421C560E530F0B290A6D20B506D8`) and therefore explicitly remains **UNVERIFIED**.
 - The deployed contract must be manually deployed and cryptographically verified against the exact source hash before submission.
 
 ## Repository Structure
